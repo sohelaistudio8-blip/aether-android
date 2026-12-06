@@ -1,6 +1,9 @@
 package com.sohelaistudio.aether
 
 import android.os.Bundle
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.infiniteRepeatable
@@ -23,6 +26,9 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -42,6 +48,7 @@ class MainActivity : ComponentActivity() {
 private fun AetherApp() {
     var selectedTab by remember { mutableStateOf("Home") }
     var status by remember { mutableStateOf("Ready when you are") }
+    var showApiSettings by remember { mutableStateOf(false) }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -53,6 +60,9 @@ private fun AetherApp() {
         )
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = Night) {
+            if (showApiSettings) {
+                ApiSettingsScreen(onBack = { showApiSettings = false })
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -74,7 +84,7 @@ private fun AetherApp() {
                         Text("A E T H E R", color = Cyan, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                         Text("Your personal AI space", color = Muted, fontSize = 12.sp)
                     }
-                    IconButton(onClick = { status = "Settings are coming soon" }) {
+                    IconButton(onClick = { showApiSettings = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Muted)
                     }
                 }
@@ -122,7 +132,75 @@ private fun AetherApp() {
                     NavItem("Chat", Icons.Default.ChatBubbleOutline, selectedTab == "Chat") { selectedTab = "Chat"; status = "AI chat setup is coming next" }
                 }
             }
+            }
         }
+    }
+}
+
+@Composable
+private fun ApiSettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var apiKey by remember { mutableStateOf(ApiKeyStore.readGeminiKey(context).orEmpty()) }
+    var showKey by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("API key not tested yet") }
+    var testing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(Night).statusBarsPadding().navigationBarsPadding().padding(22.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Cyan) }
+            Text("API SETTINGS", color = Cyan, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(24.dp))
+        Text("Connect your AI", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text("Provider: Google Gemini (currently supported)", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(18.dp))
+        OutlinedTextField(
+            value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Gemini API key") }, placeholder = { Text("Paste your API key") }, singleLine = true,
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "HIDE" else "SHOW", color = Cyan) } },
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Cyan, unfocusedBorderColor = Muted, focusedLabelColor = Cyan, cursorColor = Cyan)
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("Key is encrypted on this device with Android Keystore. A private backend is safer for production. Never share the key or commit it to GitHub.", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(18.dp))
+        Button(onClick = {
+            try { ApiKeyStore.saveGeminiKey(context, apiKey); status = "API key saved securely on this device." }
+            catch (_: Exception) { status = "Could not save the key. Please try again." }
+        }, modifier = Modifier.fillMaxWidth(), enabled = apiKey.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Night)) { Text("SAVE API KEY") }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = {
+            if (apiKey.isBlank()) status = "Enter an API key first."
+            else {
+                testing = true
+                status = "Testing Gemini connection..."
+                Thread {
+                    val result = try {
+                        val encoded = URLEncoder.encode(apiKey.trim(), "UTF-8")
+                        val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + encoded).openConnection() as HttpURLConnection
+                        conn.requestMethod = "POST"; conn.connectTimeout = 15000; conn.readTimeout = 20000
+                        conn.doOutput = true; conn.setRequestProperty("Content-Type", "application/json")
+                        conn.outputStream.use { it.write("{\"contents\":[{\"parts\":[{\"text\":\"Reply with OK\"}]}]}".toByteArray(Charsets.UTF_8)) }
+                        val code = conn.responseCode; conn.disconnect()
+                        when (code) {
+                            in 200..299 -> "Gemini connection successful."
+                            400, 401, 403 -> "Gemini rejected the key or request (HTTP " + code + "). Check key and API access."
+                            429 -> "Gemini quota or rate limit reached (HTTP 429). Google controls this limit."
+                            else -> "Connection failed (HTTP " + code + "). Please try again."
+                        }
+                    } catch (_: Exception) { "Network error. Check internet and try again." }
+                    (context as? ComponentActivity)?.runOnUiThread { status = result; testing = false }
+                }.start()
+            }
+        }, modifier = Modifier.fillMaxWidth(), enabled = apiKey.isNotBlank() && !testing,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Cyan)) { Text(if (testing) "TESTING..." else "TEST CONNECTION") }
+        Spacer(Modifier.height(14.dp))
+        Text(status, color = if (status.contains("successful", true) || status.contains("saved", true)) Cyan else Muted, fontSize = 13.sp)
+        TextButton(onClick = { ApiKeyStore.removeGeminiKey(context); apiKey = ""; status = "Saved Gemini key removed from this device." }) {
+            Text("REMOVE SAVED KEY", color = Color(0xFFFF8A8A))
+        }
+        Text("AETHER adds no artificial message cap. Google's own quota, rate limits and billing rules still apply.", color = Muted, fontSize = 11.sp)
     }
 }
 
